@@ -10,6 +10,7 @@ const path = require('path');
 const fs = require('fs').promises;
 const fsSync = require('fs');
 const archiver = require('archiver');
+const extract = require('extract-zip');
 const { z } = require('zod');
 
 // Additional GPU flags to prevent atom cache / SIGILL crashes on Linux
@@ -73,6 +74,18 @@ const moveFileSchema = z.object({
 
 const loadFileSchema = z.object({
   filePath: z.string().min(1)
+});
+
+const importSkillPackageSchema = z.object({
+  filePath: z.string().min(1).optional(),
+  fileName: z.string().min(1).optional(),
+  data: z.any().optional()  // Uint8Array from renderer
+});
+
+const confirmImportSkillSchema = z.object({
+  tempPath: z.string().min(1),
+  skillName: z.string().max(255).optional(),
+  action: z.enum(['overwrite', 'rename', 'cancel'])
 });
 
 // File utilities
@@ -921,5 +934,203 @@ ipcMain.handle('move-file', async (event, data) => {
   } catch (error) {
     console.error('Error moving file:', error);
     return { success: false, error: 'Failed to move file' };
+  }
+});
+
+// Open file dialog for .skill/.zip files
+ipcMain.handle('open-skill-file-dialog', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openFile'],
+    filters: [
+      { name: 'Skill Packages', extensions: ['skill', 'zip'] }
+    ]
+  });
+
+  if (!result.canceled && result.filePaths.length > 0) {
+    return { success: true, filePath: result.filePaths[0] };
+  }
+
+  return { success: false };
+});
+
+// Import a skill package (.skill/.zip file)
+ipcMain.handle('import-skill-package', async (event, data) => {
+  try {
+    // Validate input
+    const validated = importSkillPackageSchema.parse(data);
+
+    // Create temp directory for extraction
+    const tempDir = path.join(app.getPath('temp'), `skill-import-${Date.now()}`);
+    await fs.mkdir(tempDir, { recursive: true });
+
+    let zipFilePath;
+
+    // Handle file data from drag & drop
+    if (validated.data && validated.fileName) {
+      // Write data to temp file
+      zipFilePath = path.join(tempDir, validated.fileName);
+      await fs.writeFile(zipFilePath, Buffer.from(validated.data));
+    } else if (validated.filePath) {
+      // Use provided file path (from file dialog)
+      zipFilePath = path.resolve(validated.filePath);
+      if (!fsSync.existsSync(zipFilePath)) {
+        return { success: false, error: 'File does not exist' };
+      }
+    } else {
+      return { success: false, error: 'No file provided' };
+    }
+
+    try {
+      // Extract ZIP
+      await extract(zipFilePath, { dir: tempDir });
+
+      // Find the skill folder (should be a folder containing SKILL.md)
+      const entries = await fs.readdir(tempDir, { withFileTypes: true });
+      let skillFolder = null;
+      let skillName = null;
+
+      for (const entry of entries) {
+        if (entry.isDirectory()) {
+          const skillMdPath = path.join(tempDir, entry.name, 'SKILL.md');
+          if (fsSync.existsSync(skillMdPath)) {
+            skillFolder = path.join(tempDir, entry.name);
+            skillName = entry.name;
+            break;
+          }
+        }
+      }
+
+      // Also check if SKILL.md is directly in temp dir (flat structure)
+      if (!skillFolder) {
+        const directSkillMd = path.join(tempDir, 'SKILL.md');
+        if (fsSync.existsSync(directSkillMd)) {
+          // Use filename without extension as skill name
+          const baseName = path.basename(zipFilePath, path.extname(zipFilePath));
+          skillName = sanitizeSkillName(baseName);
+          skillFolder = tempDir;
+        }
+      }
+
+      if (!skillFolder || !skillName) {
+        await fs.rm(tempDir, { recursive: true, force: true });
+        return { success: false, error: 'Invalid skill package - no SKILL.md found' };
+      }
+
+      // Validate skill name
+      try {
+        skillName = sanitizeSkillName(skillName);
+      } catch (e) {
+        await fs.rm(tempDir, { recursive: true, force: true });
+        return { success: false, error: 'Invalid skill name in package' };
+      }
+
+      // Check if skill already exists
+      const skillsDir = getSkillsDir();
+      const targetDir = path.join(skillsDir, skillName);
+      const conflict = fsSync.existsSync(targetDir);
+
+      if (conflict) {
+        // Return info for conflict resolution
+        return {
+          success: true,
+          skillName,
+          conflict: true,
+          tempPath: skillFolder
+        };
+      }
+
+      // No conflict - move skill to skills directory
+      await fs.mkdir(skillsDir, { recursive: true });
+      await fs.rename(skillFolder, targetDir);
+
+      // Clean up temp dir if the skill folder was a subdirectory
+      if (skillFolder !== tempDir) {
+        await fs.rm(tempDir, { recursive: true, force: true });
+      }
+
+      return {
+        success: true,
+        skillName,
+        conflict: false
+      };
+    } catch (extractError) {
+      console.error('Error extracting ZIP:', extractError);
+      await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+      return { success: false, error: 'Failed to extract skill package' };
+    }
+  } catch (error) {
+    console.error('Error importing skill package:', error);
+    return { success: false, error: 'Failed to import skill package' };
+  }
+});
+
+// Confirm import after conflict resolution
+ipcMain.handle('confirm-import-skill', async (event, data) => {
+  try {
+    // Validate input
+    const validated = confirmImportSkillSchema.parse(data);
+    const { tempPath, action } = validated;
+
+    // Verify temp path exists
+    if (!fsSync.existsSync(tempPath)) {
+      return { success: false, error: 'Import session expired - please try again' };
+    }
+
+    if (action === 'cancel') {
+      // Clean up temp directory
+      const parentDir = path.dirname(tempPath);
+      if (parentDir.includes('skill-import-')) {
+        await fs.rm(parentDir, { recursive: true, force: true });
+      } else {
+        await fs.rm(tempPath, { recursive: true, force: true });
+      }
+      return { success: true, cancelled: true };
+    }
+
+    // Get skill name
+    let skillName = validated.skillName;
+    if (!skillName) {
+      return { success: false, error: 'Skill name is required' };
+    }
+
+    // Sanitize skill name
+    try {
+      skillName = sanitizeSkillName(skillName);
+    } catch (e) {
+      return { success: false, error: 'Invalid skill name' };
+    }
+
+    const skillsDir = getSkillsDir();
+    const targetDir = path.join(skillsDir, skillName);
+
+    if (action === 'overwrite') {
+      // Delete existing skill
+      if (fsSync.existsSync(targetDir)) {
+        await fs.rm(targetDir, { recursive: true, force: true });
+      }
+    } else if (action === 'rename') {
+      // Check if new name already exists
+      if (fsSync.existsSync(targetDir)) {
+        return { success: false, error: 'A skill with that name already exists' };
+      }
+    }
+
+    // Move skill to skills directory
+    await fs.mkdir(skillsDir, { recursive: true });
+    await fs.rename(tempPath, targetDir);
+
+    // Clean up parent temp directory if applicable
+    const parentDir = path.dirname(tempPath);
+    if (parentDir.includes('skill-import-') && parentDir !== tempPath) {
+      await fs.rm(parentDir, { recursive: true, force: true }).catch(() => {});
+    }
+
+    return {
+      success: true,
+      skillName
+    };
+  } catch (error) {
+    console.error('Error confirming import:', error);
+    return { success: false, error: 'Failed to complete import' };
   }
 });

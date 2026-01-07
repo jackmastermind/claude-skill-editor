@@ -20,5 +20,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   renameFileOrFolder: (data) => ipcRenderer.invoke('rename-file-or-folder', data),
   loadFile: (data) => ipcRenderer.invoke('load-file', data),
   uploadFiles: (data) => ipcRenderer.invoke('upload-files', data),
-  moveFile: (data) => ipcRenderer.invoke('move-file', data)
+  moveFile: (data) => ipcRenderer.invoke('move-file', data),
+
+  // Skill import methods
+  openSkillFileDialog: () => ipcRenderer.invoke('open-skill-file-dialog'),
+  importSkillPackage: (data) => ipcRenderer.invoke('import-skill-package', data),
+  confirmImportSkill: (data) => ipcRenderer.invoke('confirm-import-skill', data)
 });

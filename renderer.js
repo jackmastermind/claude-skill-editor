@@ -11,6 +11,7 @@ let contextMenuTarget = null; // Target node for context menu operations
 let suppressEditorChange = false;
 let currentSkillItem = null; // Active skill element in the list
 let currentFileTreeContainer = null; // Active skill's file tree wrapper
+let pendingImport = null; // { tempPath, skillName } for import conflict resolution
 
 // Monaco Editor Setup
 if (typeof require !== 'undefined' && typeof require.config === 'function') {
@@ -93,6 +94,7 @@ if (typeof require !== 'undefined' && typeof require.config === 'function') {
 
 // DOM Elements
 const newSkillBtn = document.getElementById('newSkillBtn');
+const importSkillBtn = document.getElementById('importSkillBtn');
 const openSkillBtn = document.getElementById('openSkillBtn');
 const packageBtn = document.getElementById('packageBtn');
 const deleteBtn = document.getElementById('deleteBtn');
@@ -127,6 +129,17 @@ const renameModal = document.getElementById('renameModal');
 const renameInput = document.getElementById('renameInput');
 const renameCancelBtn = document.getElementById('renameCancelBtn');
 const renameConfirmBtn = document.getElementById('renameConfirmBtn');
+
+// Import modal elements
+const importConflictModal = document.getElementById('importConflictModal');
+const importConflictName = document.getElementById('importConflictName');
+const importOverwriteBtn = document.getElementById('importOverwriteBtn');
+const importRenameBtn = document.getElementById('importRenameBtn');
+const importCancelBtn = document.getElementById('importCancelBtn');
+const importRenameModal = document.getElementById('importRenameModal');
+const importRenameInput = document.getElementById('importRenameInput');
+const importRenameCancelBtn = document.getElementById('importRenameCancelBtn');
+const importRenameConfirmBtn = document.getElementById('importRenameConfirmBtn');
 const uploadDropZone = document.getElementById('uploadDropZone');
 const fileNotEditablePlaceholder = document.getElementById('fileNotEditablePlaceholder');
 const fileNotEditableInfo = document.getElementById('fileNotEditableInfo');
@@ -145,7 +158,8 @@ const modalConfirmPairs = [
   { modal: deleteConfirmModal, confirmButton: deleteConfirmBtn },
   { modal: createItemModal, confirmButton: createItemConfirmBtn },
   { modal: deleteItemModal, confirmButton: deleteItemConfirmBtn },
-  { modal: renameModal, confirmButton: renameConfirmBtn }
+  { modal: renameModal, confirmButton: renameConfirmBtn },
+  { modal: importRenameModal, confirmButton: importRenameConfirmBtn }
 ];
 
 // Test listener for input debugging
@@ -710,6 +724,140 @@ openSkillBtn.addEventListener('click', async () => {
   }
 });
 
+// Import .skill file handler
+importSkillBtn.addEventListener('click', async () => {
+  await autoSave();
+
+  const result = await window.electronAPI.openSkillFileDialog();
+  if (!result.success) return;
+
+  const importResult = await window.electronAPI.importSkillPackage({
+    filePath: result.filePath
+  });
+
+  if (!importResult.success) {
+    showNotification('Failed to import: ' + (importResult.error || 'Unknown error'), 'error');
+    return;
+  }
+
+  if (importResult.conflict) {
+    // Store pending import info and show conflict modal
+    pendingImport = { tempPath: importResult.tempPath, skillName: importResult.skillName };
+    importConflictName.textContent = importResult.skillName;
+    importConflictModal.classList.add('active');
+  } else {
+    // No conflict, import completed
+    showNotification(`Imported "${importResult.skillName}" successfully`, 'success');
+    const skills = await loadSkills();
+    // Auto-select the imported skill
+    const importedSkill = skills.find(s => s.name === importResult.skillName);
+    if (importedSkill) {
+      await loadSkill(importedSkill);
+    }
+  }
+});
+
+// Import conflict modal handlers
+importOverwriteBtn.addEventListener('click', async () => {
+  if (!pendingImport) return;
+
+  importConflictModal.classList.remove('active');
+
+  const result = await window.electronAPI.confirmImportSkill({
+    tempPath: pendingImport.tempPath,
+    skillName: pendingImport.skillName,
+    action: 'overwrite'
+  });
+
+  if (result.success) {
+    showNotification(`Imported "${result.skillName}" successfully (overwrote existing)`, 'success');
+    const skills = await loadSkills();
+    const importedSkill = skills.find(s => s.name === result.skillName);
+    if (importedSkill) {
+      await loadSkill(importedSkill);
+    }
+  } else {
+    showNotification('Failed to import: ' + (result.error || 'Unknown error'), 'error');
+  }
+
+  pendingImport = null;
+});
+
+importRenameBtn.addEventListener('click', () => {
+  if (!pendingImport) return;
+
+  importConflictModal.classList.remove('active');
+  // Suggest a new name by appending -2
+  importRenameInput.value = pendingImport.skillName + '-2';
+  importRenameModal.classList.add('active');
+  importRenameInput.focus();
+  importRenameInput.select();
+});
+
+importCancelBtn.addEventListener('click', async () => {
+  importConflictModal.classList.remove('active');
+
+  if (pendingImport) {
+    // Clean up temp files
+    await window.electronAPI.confirmImportSkill({
+      tempPath: pendingImport.tempPath,
+      action: 'cancel'
+    });
+    pendingImport = null;
+  }
+});
+
+// Import rename modal handlers
+importRenameCancelBtn.addEventListener('click', async () => {
+  importRenameModal.classList.remove('active');
+
+  if (pendingImport) {
+    // Clean up temp files
+    await window.electronAPI.confirmImportSkill({
+      tempPath: pendingImport.tempPath,
+      action: 'cancel'
+    });
+    pendingImport = null;
+  }
+});
+
+importRenameConfirmBtn.addEventListener('click', async () => {
+  if (!pendingImport) return;
+
+  const newName = importRenameInput.value.trim();
+
+  if (!newName) {
+    showNotification('Please enter a skill name', 'error');
+    return;
+  }
+
+  // Validate skill name: lowercase letters, numbers, and hyphens only
+  if (!/^[a-z0-9-]+$/.test(newName)) {
+    showNotification('Skill name can only contain lowercase letters, numbers, and hyphens', 'error');
+    return;
+  }
+
+  importRenameModal.classList.remove('active');
+
+  const result = await window.electronAPI.confirmImportSkill({
+    tempPath: pendingImport.tempPath,
+    skillName: newName,
+    action: 'rename'
+  });
+
+  if (result.success) {
+    showNotification(`Imported "${result.skillName}" successfully`, 'success');
+    const skills = await loadSkills();
+    const importedSkill = skills.find(s => s.name === result.skillName);
+    if (importedSkill) {
+      await loadSkill(importedSkill);
+    }
+  } else {
+    showNotification('Failed to import: ' + (result.error || 'Unknown error'), 'error');
+  }
+
+  pendingImport = null;
+});
 
 packageBtn.addEventListener('click', async () => {
   if (!currentSkill) return;
@@ -1613,14 +1761,25 @@ async function uploadFiles(fileList, targetFolder = '', isFolder = false) {
 // Drag & drop upload
 const editorArea = document.querySelector('.editor-area');
 
+// Prevent default drag behavior on document to enable custom drop handling
+document.addEventListener('dragover', (e) => {
+  e.preventDefault();
+});
+document.addEventListener('drop', (e) => {
+  console.log('DROP on document (fallback)', e.dataTransfer.files);
+  e.preventDefault();
+});
+
 editorArea.addEventListener('dragover', (e) => {
   e.preventDefault();
+  e.dataTransfer.dropEffect = 'copy';
 
   // Don't show upload drop zone if dragging over a folder node
   const isDraggingOverFolder = e.target.closest('.file-tree-node.folder');
   const anyFolderHasDragOver = document.querySelector('.file-tree-node.folder.drag-over');
 
-  if (currentSkill && !isDraggingOverFolder && !anyFolderHasDragOver) {
+  // Always show drop zone for potential .skill file imports, or if a skill is selected
+  if (!isDraggingOverFolder && !anyFolderHasDragOver) {
     uploadDropZone.classList.add('active');
     uploadDropZone.style.display = 'flex';
   } else if (isDraggingOverFolder || anyFolderHasDragOver) {
@@ -1628,6 +1787,18 @@ editorArea.addEventListener('dragover', (e) => {
     uploadDropZone.classList.remove('active');
     uploadDropZone.style.display = 'none';
   }
+});
+
+// Handle drop on editor area (in case drop zone doesn't catch it)
+editorArea.addEventListener('drop', async (e) => {
+  console.log('DROP on editorArea', e.dataTransfer.files);
+  e.preventDefault();
+  e.stopPropagation();
+  uploadDropZone.classList.remove('active');
+  uploadDropZone.style.display = 'none';
+
+  // Delegate to the common drop handler
+  await handleFileDrop(e);
 });
 
 uploadDropZone.addEventListener('dragleave', (e) => {
@@ -1638,15 +1809,38 @@ uploadDropZone.addEventListener('dragleave', (e) => {
 });
 
 uploadDropZone.addEventListener('drop', async (e) => {
+  console.log('DROP on uploadDropZone', e.dataTransfer.files);
   e.preventDefault();
   e.stopPropagation();
   uploadDropZone.classList.remove('active');
   uploadDropZone.style.display = 'none';
 
-  if (!currentSkill) return;
+  await handleFileDrop(e);
+});
 
+// Common file drop handler
+async function handleFileDrop(e) {
   const items = e.dataTransfer.items;
-  if (!items) return;
+  const files = e.dataTransfer.files;
+  if (!items && !files) return;
+
+  // Check if any dropped file is a .skill or .zip file
+  const droppedFiles = Array.from(files || []);
+  const skillFile = droppedFiles.find(f =>
+    f.name.endsWith('.skill') || f.name.endsWith('.zip')
+  );
+
+  if (skillFile) {
+    // Handle as skill import
+    await handleSkillFileDrop(skillFile);
+    return;
+  }
+
+  // Otherwise handle as regular file upload (requires a skill to be selected)
+  if (!currentSkill) {
+    showNotification('Select a skill first, or drop a .skill file to import', 'error');
+    return;
+  }
 
   const filesToUpload = [];
   const entries = Array.from(items)
@@ -1685,7 +1879,41 @@ uploadDropZone.addEventListener('drop', async (e) => {
       name: f.name.split('/').pop()
     })), '', true);
   }
-});
+}
+
+// Handle .skill file drop for import
+async function handleSkillFileDrop(file) {
+  await autoSave();
+
+  // Read file contents as ArrayBuffer
+  const arrayBuffer = await file.arrayBuffer();
+  const data = new Uint8Array(arrayBuffer);
+
+  const importResult = await window.electronAPI.importSkillPackage({
+    fileName: file.name,
+    data: data
+  });
+
+  if (!importResult.success) {
+    showNotification('Failed to import: ' + (importResult.error || 'Unknown error'), 'error');
+    return;
+  }
+
+  if (importResult.conflict) {
+    // Store pending import info and show conflict modal
+    pendingImport = { tempPath: importResult.tempPath, skillName: importResult.skillName };
+    importConflictName.textContent = importResult.skillName;
+    importConflictModal.classList.add('active');
+  } else {
+    // No conflict, import completed
+    showNotification(`Imported "${importResult.skillName}" successfully`, 'success');
+    const skills = await loadSkills();
+    const importedSkill = skills.find(s => s.name === importResult.skillName);
+    if (importedSkill) {
+      await loadSkill(importedSkill);
+    }
+  }
+}
 
 // Keyboard shortcuts
 document.addEventListener('keydown', (e) => {

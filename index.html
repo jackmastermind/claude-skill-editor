@@ -728,6 +728,7 @@
         <div class="sidebar-header">
           <h2>Skills</h2>
           <button class="btn btn-primary" id="newSkillBtn">+ New Skill</button>
+          <button class="btn btn-secondary" id="importSkillBtn">Import .skill</button>
           <button class="btn btn-secondary" id="openSkillBtn">Open Skill File</button>
         </div>
         <div class="skills-list" id="skillsList"></div>
@@ -761,7 +762,8 @@
       <div id="uploadDropZone" class="upload-drop-zone" style="display: none;">
         <div class="drop-zone-content">
           <div class="drop-icon">📥</div>
-          <div class="drop-text">Drop files or folders here</div>
+          <div class="drop-text">Drop files here</div>
+          <div class="drop-subtext" style="font-size: 12px; color: var(--mid-gray); margin-top: 4px;">Drop .skill files to import</div>
         </div>
       </div>
     </div>
@@ -872,6 +874,35 @@
       <div class="modal-actions">
         <button class="btn btn-modal btn-cancel" id="renameCancelBtn">Cancel</button>
         <button class="btn btn-modal btn-primary" id="renameConfirmBtn">Rename</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import Conflict Modal -->
+  <div class="modal" id="importConflictModal">
+    <div class="modal-content">
+      <h2 class="modal-header">Skill Already Exists</h2>
+      <p style="color: var(--light); margin-bottom: 16px;">A skill named "<strong id="importConflictName"></strong>" already exists. What would you like to do?</p>
+      <div class="modal-actions" style="flex-direction: column; gap: 8px;">
+        <button class="btn btn-modal btn-primary" id="importOverwriteBtn">Overwrite Existing</button>
+        <button class="btn btn-modal btn-secondary" id="importRenameBtn">Import with New Name</button>
+        <button class="btn btn-modal btn-cancel" id="importCancelBtn">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import Rename Modal -->
+  <div class="modal" id="importRenameModal">
+    <div class="modal-content">
+      <h2 class="modal-header">Rename Imported Skill</h2>
+      <div class="form-group">
+        <label class="form-label">New Skill Name</label>
+        <input type="text" class="form-input" id="importRenameInput">
+        <small style="display: block; margin-top: 6px; color: #b0aea5; font-size: 12px;">Lowercase letters, numbers, and hyphens only</small>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-modal btn-cancel" id="importRenameCancelBtn">Cancel</button>
+        <button class="btn btn-modal btn-primary" id="importRenameConfirmBtn">Import</button>
       </div>
     </div>
   </div>
