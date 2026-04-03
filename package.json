@@ -26,7 +26,7 @@
     "url": "git+https://github.com/jackmastermind/claude-skill-editor.git"
   },
   "devDependencies": {
-    "electron": "^39.0.0",
+    "electron": "^39.8.3",
     "electron-builder": "^26.0.0"
   },
   "dependencies": {
