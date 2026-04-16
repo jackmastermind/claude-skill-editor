@@ -22,6 +22,9 @@ if (process.platform === 'linux') {
 
 let mainWindow;
 const trackedTempFiles = new Set();
+const ZOOM_STEP = 0.1;
+const MIN_ZOOM_FACTOR = 0.5;
+const MAX_ZOOM_FACTOR = 2;
 
 // Input validation schemas
 const skillDataSchema = z.object({
@@ -204,6 +207,18 @@ function getSkillsDir() {
   return path.join(app.getPath('userData'), 'skills');
 }
 
+function clampZoomFactor(zoomFactor) {
+  return Math.min(MAX_ZOOM_FACTOR, Math.max(MIN_ZOOM_FACTOR, zoomFactor));
+}
+
+function adjustWindowZoom(window, direction) {
+  const webContents = window.webContents;
+  const currentZoom = webContents.getZoomFactor();
+  const nextZoom = clampZoomFactor(currentZoom + (direction * ZOOM_STEP));
+
+  webContents.setZoomFactor(Math.round(nextZoom * 100) / 100);
+}
+
 function validateSkillPath(requestedPath, baseDir = getSkillsDir()) {
   // Normalize the path to resolve .. and . references
   const normalized = path.normalize(requestedPath);
@@ -298,6 +313,23 @@ function createWindow() {
   });
 
   mainWindow.loadFile('index.html');
+
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    if (!input.control && !input.meta) {
+      return;
+    }
+
+    if (input.key === '+' || input.key === '=') {
+      event.preventDefault();
+      adjustWindowZoom(mainWindow, 1);
+      return;
+    }
+
+    if (input.key === '-' || input.key === '_') {
+      event.preventDefault();
+      adjustWindowZoom(mainWindow, -1);
+    }
+  });
 }
 
 app.whenReady().then(async () => {
